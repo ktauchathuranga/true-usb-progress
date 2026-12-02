@@ -20,8 +20,13 @@ This extension solves that by reading per-device I/O counters directly from `/sy
 | 48          | Supported |
 | 49          | Supported |
 | 50          | Supported |
+| 51          | Supported |
 
 Uses ESM imports (`gi://`). No legacy `imports.gi` compatibility.
+
+GNOME Shell 51 removed the `vertical` property from St widgets. The indicator
+uses the default horizontal layout to remain compatible with GNOME Shell 45–51.
+See the [GNOME Shell 51 porting guide](https://gjs.guide/extensions/upgrading/gnome-shell-51.html#st-widgets-orientation).
 
 ## Installation
 

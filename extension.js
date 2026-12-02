@@ -13,7 +13,7 @@
  *  • GLib.timeout_add_seconds → 2-second polling loop
  *  • PanelMenu.Button → hidden when idle, visible when writing
  *
- * GNOME 45 / 46 + (ESM – no legacy imports.gi)
+ * GNOME 45–51 (ESM – no legacy imports.gi)
  */
 
 import GLib     from 'gi://GLib';
@@ -204,10 +204,10 @@ export default class TrueUsbProgressExtension extends Extension {
         this._indicator = new PanelMenu.Button(0.0, this.metadata.name, true);
         this._indicator.reactive = true;
 
-        // Container: icon + label, horizontal
+        // BoxLayout defaults to horizontal across supported Shell versions.
+        // Avoid the legacy `vertical` property, removed in GNOME Shell 51.
         const box = new St.BoxLayout({
             style_class : 'panel-status-menu-box',
-            vertical    : false,
         });
 
         // Drive / USB icon
