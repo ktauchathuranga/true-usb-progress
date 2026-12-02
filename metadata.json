@@ -3,7 +3,7 @@
   "name": "True USB Write Progress",
   "description": "A top-bar widget that monitors real-time pending background writes to removable USB storage, showing true dirty-cache flush progress so you know exactly when a drive is safe to eject.",
   "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
-  "version": 5,
+  "version": 6,
   "url": "https://github.com/ktauchathuranga/true-usb-progress",
   "gettext-domain": "true-usb-progress"
 }

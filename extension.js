@@ -241,15 +241,16 @@ export default class TrueUsbProgressExtension extends Extension {
         title.label.add_style_class_name('true-usb-progress-title');
         this._indicator.menu.addMenuItem(title);
         this._indicator.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        this._indicator.menu.connect('open-state-changed', () => this._syncActivityAnimations());
+        this._indicator.menu.connectObject(
+            'open-state-changed', () => this._syncActivityAnimations(), this);
 
         this._animationSettings = St.Settings.get();
-        this._animationSettingsIds = [this._animationSettings.connect(
-            'notify::enable-animations', () => this._syncActivityAnimations())];
+        this._animationSettings.connectObject(
+            'notify::enable-animations', () => this._syncActivityAnimations(), this);
         // Reduced motion is a separate preference starting in GNOME Shell 51.
         if ('reduced_motion' in this._animationSettings) {
-            this._animationSettingsIds.push(this._animationSettings.connect(
-                'notify::reduced-motion', () => this._syncActivityAnimations()));
+            this._animationSettings.connectObject(
+                'notify::reduced-motion', () => this._syncActivityAnimations(), this);
         }
 
         // Start hidden; shown only when USB writes are active
@@ -259,18 +260,20 @@ export default class TrueUsbProgressExtension extends Extension {
     }
 
     _destroyIndicator() {
-        for (const id of this._animationSettingsIds)
-            this._animationSettings.disconnect(id);
-        this._animationSettingsIds = [];
+        this._animationSettings.disconnectObject(this);
         this._animationSettings = null;
+        this._indicator.menu.disconnectObject(this);
         for (const dev of this._deviceRows.keys())
             this._removeDeviceRow(dev);
+
+        this._icon.destroy();
+        this._icon = null;
+        this._label.destroy();
+        this._label = null;
         if (this._indicator) {
             this._indicator.destroy();
             this._indicator = null;
         }
-        this._icon = null;
-        this._label = null;
     }
 
     _createDeviceRow(dev) {
@@ -310,8 +313,10 @@ export default class TrueUsbProgressExtension extends Extension {
             if (this._deviceRows.has(dev))
                 this._syncActivityBar(row);
         };
-        track.connect('notify::allocation', syncBar);
-        track.connect('notify::mapped', syncBar);
+        track.connectObject(
+            'notify::allocation', syncBar,
+            'notify::mapped', syncBar,
+            item);
         this._indicator.menu.addMenuItem(item);
         return row;
     }
@@ -319,6 +324,7 @@ export default class TrueUsbProgressExtension extends Extension {
     _removeDeviceRow(dev) {
         const row = this._deviceRows.get(dev);
         this._deviceRows.delete(dev);
+        row.track.disconnectObject(row.item);
         row.pulse.remove_transition('usb-activity');
         row.item.destroy();
     }
