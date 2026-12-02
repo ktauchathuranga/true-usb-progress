@@ -18,12 +18,14 @@
 
 import GLib     from 'gi://GLib';
 import Gio      from 'gi://Gio';
+import GObject  from 'gi://GObject';
 import St       from 'gi://St';
 import Clutter  from 'gi://Clutter';
 
 import { Extension }   from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main       from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu  from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu  from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -180,7 +182,6 @@ export default class TrueUsbProgressExtension extends Extension {
         //   deltaBytesThisTick,           — bytes written this tick (for speed)
         //   wasWriting,                   — is this device in an active burst?
         //   idleTicks,                    — consecutive idle ticks
-        //   lastRateMBs,                  — last known write speed string
         // }>
         this._devStats         = new Map();
 
@@ -201,8 +202,8 @@ export default class TrueUsbProgressExtension extends Extension {
     // ── Indicator (PanelMenu.Button) ───────────────────────────────────────
 
     _buildIndicator() {
-        this._indicator = new PanelMenu.Button(0.0, this.metadata.name, true);
-        this._indicator.reactive = true;
+        this._deviceRows = new Map();
+        this._indicator = new PanelMenu.Button(0.0, this.metadata.name);
 
         // BoxLayout defaults to horizontal across supported Shell versions.
         // Avoid the legacy `vertical` property, removed in GNOME Shell 51.
@@ -220,12 +221,36 @@ export default class TrueUsbProgressExtension extends Extension {
         this._label = new St.Label({
             text        : '',
             y_align     : Clutter.ActorAlign.CENTER,
-            style       : 'margin-left: 4px; font-weight: bold;',
+            style_class : 'true-usb-progress-panel-label',
         });
 
         box.add_child(this._icon);
         box.add_child(this._label);
+        box.add_child(new St.Icon({
+            icon_name: 'pan-down-symbolic',
+            style_class: 'popup-menu-arrow',
+            y_align: Clutter.ActorAlign.CENTER,
+        }));
         this._indicator.add_child(box);
+
+        const title = new PopupMenu.PopupMenuItem('USB write activity', {
+            reactive: false,
+            can_focus: false,
+            style_class: 'true-usb-progress-row',
+        });
+        title.label.add_style_class_name('true-usb-progress-title');
+        this._indicator.menu.addMenuItem(title);
+        this._indicator.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._indicator.menu.connect('open-state-changed', () => this._syncActivityAnimations());
+
+        this._animationSettings = St.Settings.get();
+        this._animationSettingsIds = [this._animationSettings.connect(
+            'notify::enable-animations', () => this._syncActivityAnimations())];
+        // Reduced motion is a separate preference starting in GNOME Shell 51.
+        if ('reduced_motion' in this._animationSettings) {
+            this._animationSettingsIds.push(this._animationSettings.connect(
+                'notify::reduced-motion', () => this._syncActivityAnimations()));
+        }
 
         // Start hidden; shown only when USB writes are active
         this._indicator.hide();
@@ -234,16 +259,166 @@ export default class TrueUsbProgressExtension extends Extension {
     }
 
     _destroyIndicator() {
-        this._icon?.destroy();
-        this._icon = null;
-
-        this._label?.destroy();
-        this._label = null;
-
+        for (const id of this._animationSettingsIds)
+            this._animationSettings.disconnect(id);
+        this._animationSettingsIds = [];
+        this._animationSettings = null;
+        for (const dev of this._deviceRows.keys())
+            this._removeDeviceRow(dev);
         if (this._indicator) {
             this._indicator.destroy();
             this._indicator = null;
         }
+        this._icon = null;
+        this._label = null;
+    }
+
+    _createDeviceRow(dev) {
+        const item = new PopupMenu.PopupBaseMenuItem({
+            reactive: false,
+            can_focus: false,
+            style_class: 'true-usb-progress-row',
+        });
+        // Clutter's layout orientation works on every supported Shell version.
+        const layout = new Clutter.BoxLayout({orientation: Clutter.Orientation.VERTICAL});
+        const content = new St.Widget({
+            layout_manager: layout,
+            style_class: 'true-usb-progress-device',
+            x_expand: true,
+        });
+        layout.hookup_style(content);
+        const name = new St.Label({style_class: 'true-usb-progress-device-name'});
+        const details = new St.Label({style_class: 'true-usb-progress-details'});
+        const status = new St.Label({style_class: 'true-usb-progress-details', opacity: 190});
+        const track = new St.Widget({
+            style_class: 'true-usb-progress-track',
+            x_expand: true,
+            clip_to_allocation: true,
+        });
+        const pulse = new St.Widget({style_class: 'true-usb-progress-pulse'});
+        track.add_child(pulse);
+        content.add_child(name);
+        content.add_child(details);
+        content.add_child(track);
+        content.add_child(status);
+        item.add_child(content);
+        item.label_actor = name;
+
+        const row = {item, name, details, status, track, pulse};
+        this._deviceRows.set(dev, row);
+        const syncBar = () => {
+            if (this._deviceRows.has(dev))
+                this._syncActivityBar(row);
+        };
+        track.connect('notify::allocation', syncBar);
+        track.connect('notify::mapped', syncBar);
+        this._indicator.menu.addMenuItem(item);
+        return row;
+    }
+
+    _removeDeviceRow(dev) {
+        const row = this._deviceRows.get(dev);
+        this._deviceRows.delete(dev);
+        row.pulse.remove_transition('usb-activity');
+        row.item.destroy();
+    }
+
+    _syncActivityAnimations() {
+        for (const row of this._deviceRows.values())
+            this._syncActivityBar(row);
+    }
+
+    _syncActivityBar(row) {
+        // Resolving an allocation can emit another allocation notification.
+        if (row.syncing) return;
+        row.syncing = true;
+        try {
+            this._updateActivityBar(row);
+        } finally {
+            row.syncing = false;
+        }
+    }
+
+    _updateActivityBar({track, pulse}) {
+        pulse.remove_transition('usb-activity');
+        if (!track.mapped || !this._indicator.menu.isOpen)
+            return;
+
+        // Preferred sizes can collapse to the pulse's size between layouts.
+        // Measure the allocated track so reopening cannot shrink the pulse.
+        const allocation = track.get_allocation_box();
+        const width = allocation.get_width();
+        const height = allocation.get_height();
+        if (width <= 0 || height <= 0)
+            return;
+
+        const pulseWidth = Math.max(1, Math.round(width * 0.28));
+        const travel = width - pulseWidth;
+        pulse.set_size(pulseWidth, height);
+        pulse.translation_x = travel / 2;
+
+        const reducedMotion = 'reduced_motion' in this._animationSettings &&
+            this._animationSettings.reduced_motion === St.ReducedMotion.REDUCE;
+        if (!this._animationSettings.enable_animations || reducedMotion)
+            return;
+
+        // A moving segment indicates activity without implying a percentage.
+        const transition = new Clutter.PropertyTransition({
+            property_name: 'translation-x',
+            interval: new Clutter.Interval({value_type: GObject.TYPE_FLOAT}),
+            duration: 1400,
+            progress_mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
+            repeat_count: -1,
+            auto_reverse: true,
+        });
+        pulse.translation_x = 0;
+        transition.set_from(0);
+        transition.set_to(travel);
+        pulse.add_transition('usb-activity', transition);
+    }
+
+    _updateIndicator() {
+        const activeDevices = new Map();
+        for (const [dev, {label}] of this._removableDevices) {
+            const st = this._devStats.get(dev);
+            if (!st?.wasWriting) continue;
+            // Partitions share whole-disk counters; count each physical disk once.
+            const disk = toParentDisk(dev);
+            const device = activeDevices.get(disk);
+            if (device)
+                device.label += ` / ${label}`;
+            else
+                activeDevices.set(disk, {label, st});
+        }
+
+        for (const dev of this._deviceRows.keys()) {
+            if (!activeDevices.has(dev))
+                this._removeDeviceRow(dev);
+        }
+
+        if (activeDevices.size === 0) {
+            this._indicator.menu.close();
+            this._indicator.hide();
+            return;
+        }
+
+        let totalRate = 0;
+        for (const [dev, {label, st}] of activeDevices) {
+            const row = this._deviceRows.get(dev) ?? this._createDeviceRow(dev);
+            const rate = st.deltaBytesThisTick / POLL_INTERVAL_SECONDS;
+            totalRate += rate;
+            const written = GLib.format_size_full(st.totalBytesThisBurst, GLib.FormatSizeFlags.IEC_UNITS);
+            const speed = GLib.format_size_full(rate, GLib.FormatSizeFlags.IEC_UNITS);
+            row.name.set_text(label);
+            row.details.set_text(`${written} written · ${speed}/s`);
+            row.status.set_text(st.idleTicks > 0 ? 'Waiting for writes…' : 'Writing…');
+            row.item.accessible_name = `${label}: ${row.details.text}. ${row.status.text}`;
+        }
+
+        const speed = GLib.format_size_full(totalRate, GLib.FormatSizeFlags.IEC_UNITS);
+        this._label.set_text(totalRate > 0 ? `${speed}/s` : 'Waiting…');
+        this._indicator.accessible_name = `USB write activity: ${activeDevices.size} active, ${speed}/s`;
+        this._indicator.show();
     }
 
     // ── UDisks2 D-Bus integration ──────────────────────────────────────────
@@ -311,6 +486,7 @@ export default class TrueUsbProgressExtension extends Extension {
             (conn, res) => {
                 try {
                     const reply  = conn.call_finish(res);
+                    if (this._dbusConnection !== conn) return;
                     const [objects] = reply.deep_unpack();
                     this._processUDisks2Objects(objects);
                 } catch (e) {
@@ -370,6 +546,12 @@ export default class TrueUsbProgressExtension extends Extension {
             this._removableDevices.set(devName, { label });
             log(`[TrueUsbProgress] Tracking USB device: /dev/${devName} ("${label}")`);
         }
+
+        for (const dev of this._devStats.keys()) {
+            if (!this._removableDevices.has(dev))
+                this._devStats.delete(dev);
+        }
+        this._updateIndicator();
     }
 
     /** UDisks2 InterfacesAdded — re-enumerate so we pick up new mounts */
@@ -422,9 +604,10 @@ export default class TrueUsbProgressExtension extends Extension {
      */
     async _tick() {
         if (!this._indicator) return;                  // extension disabled mid-tick
+        const deviceStates = this._devStats;
 
         if (this._removableDevices.size === 0) {
-            this._indicator.hide();
+            this._updateIndicator();
             return;
         }
 
@@ -436,7 +619,8 @@ export default class TrueUsbProgressExtension extends Extension {
             const stats = await getBlockWriteStats(dev);
 
             // Guard: extension may have been disabled during the async read
-            if (!this._indicator) return;
+            if (this._devStats !== deviceStates) return;
+            if (!this._removableDevices.has(dev)) continue;
 
             let st = this._devStats.get(dev);
 
@@ -449,7 +633,6 @@ export default class TrueUsbProgressExtension extends Extension {
                     deltaBytesThisTick : 0,
                     wasWriting         : false,
                     idleTicks          : 0,
-                    lastRateMBs        : '0.0',
                 };
                 this._devStats.set(dev, st);
                 continue;
@@ -496,15 +679,9 @@ export default class TrueUsbProgressExtension extends Extension {
                         st.wasWriting          = false;
                         st.idleTicks           = 0;
                         st.totalBytesThisBurst = 0;
-                        st.lastRateMBs         = '0.0';
                         justFinished.push(devInfo.label);
                     }
                 }
-            }
-
-            // Update speed string when we have fresh data
-            if (st.deltaBytesThisTick > 0) {
-                st.lastRateMBs = (st.deltaBytesThisTick / (1024 * 1024) / POLL_INTERVAL_SECONDS).toFixed(1);
             }
         }
 
@@ -513,29 +690,7 @@ export default class TrueUsbProgressExtension extends Extension {
             this._notifySyncComplete(name);
         }
 
-        // ── 3. Build indicator from all devices currently writing ─────────
-        const activeDevices = [];
-        for (const [dev, devInfo] of this._removableDevices) {
-            const st = this._devStats.get(dev);
-            if (!st?.wasWriting) continue;
-            activeDevices.push({ dev, label: devInfo.label, st });
-        }
-
-        if (activeDevices.length > 0) {
-            const parts = activeDevices.map(({ label, st }) => {
-                const mb = (st.totalBytesThisBurst / (1024 * 1024)).toFixed(1);
-                if (st.deltaBytesThisTick > 0) {
-                    return `${label}: ${mb} MB (${st.lastRateMBs} MB/s)`;
-                } else {
-                    return `${label}: ${mb} MB`;
-                }
-            });
-
-            this._label.set_text(parts.join(' · '));
-            this._indicator.show();
-        } else {
-            this._indicator.hide();
-        }
+        this._updateIndicator();
     }
 
     // ── Notification ───────────────────────────────────────────────────────

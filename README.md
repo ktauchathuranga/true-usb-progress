@@ -1,6 +1,6 @@
 # True USB Write Progress
 
-A GNOME Shell extension that monitors real-time kernel dirty-cache writes destined for removable USB block devices. It displays a top-bar indicator with live write speed and total bytes transferred, and notifies you when the flush is complete so you know exactly when a drive is safe to eject.
+A GNOME Shell extension that monitors write activity on removable USB block devices. A compact top-bar indicator shows the combined write speed; click it to see each drive's activity bar, bytes written, and current speed. Completion is inferred from a period of inactivity, rather than a confirmed filesystem flush.
 
 [![GNOME Extensions](https://img.shields.io/badge/GNOME_Extensions-Install-4A86CF?logo=gnome&logoColor=white)](https://extensions.gnome.org/extension/10082/true-usb-write-progress/)
 
@@ -25,7 +25,8 @@ This extension solves that by reading per-device I/O counters directly from `/sy
 Uses ESM imports (`gi://`). No legacy `imports.gi` compatibility.
 
 GNOME Shell 51 removed the `vertical` property from St widgets. The indicator
-uses the default horizontal layout to remain compatible with GNOME Shell 45–51.
+uses the default horizontal layout, and popup rows use a `Clutter.BoxLayout`
+with vertical orientation to remain compatible with GNOME Shell 45–51.
 See the [GNOME Shell 51 porting guide](https://gjs.guide/extensions/upgrading/gnome-shell-51.html#st-widgets-orientation).
 
 ## Installation
@@ -43,7 +44,7 @@ cd true-usb-progress
 mkdir -p ~/.local/share/gnome-shell/extensions/true-usb-progress@ktauchathuranga.github.io
 
 # Copy extension files
-cp extension.js metadata.json \
+cp extension.js metadata.json stylesheet.css \
    ~/.local/share/gnome-shell/extensions/true-usb-progress@ktauchathuranga.github.io/
 
 # Restart GNOME Shell (X11: Alt+F2, type 'r', Enter)
@@ -162,18 +163,27 @@ The burst ends only after 5 consecutive idle ticks (10 seconds) with zero sector
               +------------------+
 ```
 
-**Indicator (Top Bar)**
+**Indicator and Popup**
 
-A `PanelMenu.Button` with a USB drive icon and a dynamic label. Hidden when no writes are active. When one or more devices are writing, the label shows:
+The top bar shows a USB drive icon, combined write speed (for example, `5.2 MiB/s`),
+and a dropdown arrow. It stays compact even with several drives connected and
+is hidden when no writes are active. During gaps between writes it shows `Waiting…`.
 
-```
-DEVICE_LABEL: 123.4 MB (5.2 MB/s) · DEVICE_2: 45.0 MB
-```
+Click the indicator to open a popup with one row per active physical disk:
 
-- Total bytes written in the current burst
-- Live write speed (updated each tick when new data arrives)
-- Multiple active devices are separated by ` · `
-- Speed display is suppressed when a device is in a writeback gap (shows only total)
+- Drive label (labels are combined when several partitions share a disk)
+- Bytes written during the monitored burst and the current write speed
+- An animated activity bar that moves back and forth
+- `Writing…` or `Waiting for writes…`, depending on recent activity
+
+The bar indicates ongoing activity, not a completion percentage. Device I/O
+counters do not provide the total copy size or the amount still waiting in the
+write-back cache. Bytes and rates use binary units (KiB, MiB, GiB).
+
+Rows update without rebuilding the popup. Finished or disconnected drives are
+removed; the popup closes when no active drives remain. Animation runs only while
+the popup is open and respects disabled animations and GNOME 51's reduced-motion
+preference. With motion disabled, the bar remains stationary while its text updates.
 
 **Notifications**
 
@@ -183,6 +193,10 @@ When a device transitions from WRITING to DONE, a desktop notification fires:
 > Write cache flushed -- safe to eject DEVICE_LABEL.
 
 A 10-second cooldown prevents notification spam when multiple devices finish in quick succession.
+
+The existing notification is based on the idle-detection heuristic described
+above; it does not confirm a filesystem flush. Use GNOME's eject action before
+disconnecting a drive.
 
 ## Configuration
 
@@ -200,8 +214,9 @@ The extension currently has no user-configurable settings (no GSettings schema).
 
 ```
 true-usb-progress@ktauchathuranga.github.io/
-  extension.js    -- Extension logic (single-file, ~550 lines)
+  extension.js    -- Device monitoring, panel indicator, and popup
   metadata.json   -- GNOME Shell extension manifest
+  stylesheet.css  -- Indicator, popup, and activity-bar styling
 ```
 
 ## Dependencies
@@ -218,8 +233,8 @@ true-usb-progress@ktauchathuranga.github.io/
 3. Starts a 2-second GLib polling loop
 4. Each tick: reads `/sys/block/<dev>/stat` for every tracked device, computes sector deltas
 5. Per-device state machine filters metadata writes and tracks real file copy bursts
-6. Top-bar indicator shows live progress; hides when idle
-7. Desktop notification fires when all pending writes are flushed
+6. Top-bar indicator shows combined speed; click for per-drive details and animated activity bars
+7. Desktop notification fires after a drive meets the idle threshold; the indicator hides when all drives are idle
 8. On `disable()`, all timers, signal subscriptions, and UI elements are cleaned up
 
 ## Debugging

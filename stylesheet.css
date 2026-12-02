@@ -1,0 +1,33 @@
+.true-usb-progress-panel-label {
+    min-width: 5.5em;
+    font-weight: 600;
+}
+
+.popup-menu-item.true-usb-progress-row:insensitive {
+    color: inherit;
+}
+
+.true-usb-progress-title,
+.true-usb-progress-device-name {
+    font-weight: bold;
+}
+
+.true-usb-progress-device {
+    width: 22em;
+    spacing: 7px;
+}
+
+.true-usb-progress-details {
+    font-size: 0.9em;
+}
+
+.true-usb-progress-track {
+    height: 6px;
+    border-radius: 3px;
+    background-color: rgba(127, 127, 127, 0.25);
+}
+
+.true-usb-progress-pulse {
+    border-radius: 3px;
+    background-color: #3584e4;
+}
